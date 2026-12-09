@@ -147,3 +147,19 @@ def test_pptx_placeholder_links_dropped_without_image_mode(tmp_path):
     text, _dest = _convert_pptx(tmp_path)
     assert "GoogleShape64p1.jpg" not in text
     assert "Slide one" in text
+
+
+def test_docx_page_count(tmp_path):
+    import zipfile
+
+    from app.docx_converter import docx_page_count
+
+    with_pages = tmp_path / "a.docx"
+    with zipfile.ZipFile(with_pages, "w") as z:
+        z.writestr("docProps/app.xml", "<Properties><Pages>237</Pages></Properties>")
+    without = tmp_path / "b.docx"
+    with zipfile.ZipFile(without, "w") as z:
+        z.writestr("word/document.xml", "<w:document/>")
+    assert docx_page_count(with_pages) == 237
+    assert docx_page_count(without) is None
+    assert docx_page_count(tmp_path / "missing.docx") is None

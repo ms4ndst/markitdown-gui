@@ -144,3 +144,23 @@ def test_runs_clean_through_full_pipeline():
     fixed, counts = apply_lint_fixes(md)
     assert counts.get("TABLE") == 1
     assert _delimiter_always_in_row_two(fixed)
+
+
+def test_bold_headings_unwrapped():
+    from app.markdown_cleanup import apply_lint_fixes, fix_bold_headings
+
+    md = "## **Notifications**\n\n### ***Both***\n\n#### __Under__\n\n## The **new** API\n\n## **A** and **B**"
+    out, n = fix_bold_headings(md)
+    assert n == 3
+    assert out.splitlines()[0] == "## Notifications"
+    assert "### Both" in out and "#### Under" in out
+    assert "## The **new** API" in out and "## **A** and **B**" in out
+    fixed, _ = apply_lint_fixes("# T\n\n## **Note:**\n\ntext\n")
+    assert "## Note\n" in fixed
+
+
+def test_bold_heading_inside_code_fence_untouched():
+    from app.markdown_cleanup import fix_bold_headings
+
+    md = "```\n## **x**\n```"
+    assert fix_bold_headings(md) == (md, 0)

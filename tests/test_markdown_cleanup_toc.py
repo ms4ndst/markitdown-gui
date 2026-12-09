@@ -147,3 +147,30 @@ def test_no_toc_is_a_no_op():
     out, removed = strip_table_of_contents(md)
     assert removed == 0
     assert out == md
+
+
+def test_plain_paragraph_toc_label_removed_with_entries():
+    from app.markdown_cleanup import strip_table_of_contents
+
+    md = "\n\n".join([
+        "Intro text.",
+        "Table of Content",
+        "[**Notifications** 10](#notifications)",
+        "[Authentication 10](#authentication)",
+        "[Account 13](#account)",
+        "## Notifications",
+    ])
+    out, removed = strip_table_of_contents(md)
+    assert removed and "Table of Content" not in out
+    assert "Intro text." in out and "## Notifications" in out
+
+
+def test_prose_before_toc_entries_kept():
+    from app.markdown_cleanup import strip_table_of_contents
+
+    md = "\n\n".join([
+        "See the contents below.",
+        "[A 1](#a)", "[B 2](#b)", "[C 3](#c)",
+    ])
+    out, _ = strip_table_of_contents(md)
+    assert "See the contents below." in out

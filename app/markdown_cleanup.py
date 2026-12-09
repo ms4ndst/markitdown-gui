@@ -333,12 +333,39 @@ def _toc_heading_title(line: str) -> str | None:
     m = _HEADING_LINE_RE.match(line)
     if not m or not m.group("hashes"):
         return None
-    title = m.group("text").strip().strip(".:—–-").strip().casefold()
+    return _toc_title(m.group("text"))
+
+
+def _toc_title(text: str) -> str | None:
+    """Case-folded ``text`` if it names a contents page, else None.
+
+    Emphasis markers are ignored, so ``**Innehåll**`` counts too.
+    """
+    title = text.replace("*", "").replace("_", " ").strip()
+    title = title.strip(".:—–-").strip().casefold()
     if not title:
         return None
     if title in _TOC_HEADING_TITLES or title.startswith("table of content"):
         return title
     return None
+
+
+def _toc_label_before(lines: list[str], start: int, skip: set[int]) -> int | None:
+    """Index of a plain-paragraph contents title just above ``start``.
+
+    Word's own contents heading (style *TOC Heading*) has no mapping to a
+    Markdown heading, so it arrives as a bare paragraph — ``Table of
+    Content`` — above the entries. Only blank lines may sit between.
+    """
+    k = start - 1
+    while k >= 0 and _is_blank(lines[k]):
+        k -= 1
+    if k < 0 or k in skip:
+        return None
+    line = lines[k]
+    if line.lstrip().startswith(("#", "|", ">", "-", "*", "+")) and not line.lstrip().startswith("**"):
+        return None
+    return k if _toc_title(line) is not None else None
 
 
 def strip_table_of_contents(markdown: str) -> tuple[str, int]:
@@ -416,7 +443,8 @@ def strip_table_of_contents(markdown: str) -> tuple[str, int]:
         if _TOC_DOTLEADER_RE.match(lines[i]) or _TOC_ANCHOR_PARA_RE.match(lines[i]):
             last, entries = _consume(i)
             if entries >= _MIN_TOC_ENTRIES:
-                for k in range(i, last + 1):
+                label = _toc_label_before(lines, i, skip)
+                for k in range(i if label is None else label, last + 1):
                     remove[k] = True
                 i = last + 1
                 continue
@@ -802,6 +830,41 @@ def fix_missing_hash_space(text: str) -> tuple[str, int]:
             lines[i] = f"{m.group('indent')}{m.group('hashes')} {m.group('rest')}"
             count += 1
     return "\n".join(lines), count
+
+
+# Whole heading text wrapped in bold (``**X**`` / ``__X__``), optionally also
+# italic (``***X***``); X holds no further delimiter of the same kind.
+_BOLD_HEADING_TEXT_RE = re.compile(
+    r"^(?P<d>\*{2,3}|_{2,3})(?P<inner>(?:(?!(?P=d)).)+?)(?P=d)$"
+)
+
+
+def fix_bold_headings(text: str) -> tuple[str, int]:
+    """Unwrap headings whose whole text is bold: ``## **Notifications**``.
+
+    Word authors often bold a heading on top of its heading style; the
+    heading is already rendered strong, and the asterisks leak into
+    anchors, the index and plain-text views. Only a wrap around the
+    *entire* text is removed — ``## The **new** API`` keeps its emphasis.
+    """
+    lines = text.split("\n")
+    skip = _compute_skip_lines(lines)
+    changed = 0
+    for i, line in enumerate(lines):
+        if i in skip:
+            continue
+        m = _HEADING_LINE_RE.match(line)
+        if not m or not m.group("hashes") or not m.group("sep"):
+            continue
+        bold = _BOLD_HEADING_TEXT_RE.match(m.group("text"))
+        if not bold or "*" in bold.group("inner") and bold.group("d")[0] == "*":
+            continue
+        inner = bold.group("inner").strip()
+        if not inner:
+            continue
+        lines[i] = f"{m.group('indent')}{m.group('hashes')} {inner}"
+        changed += 1
+    return "\n".join(lines), changed
 
 
 def fix_heading_trailing_punctuation(text: str) -> tuple[str, int]:
@@ -1425,14 +1488,30 @@ def _is_datatype(value: str) -> bool:
     return value.lower() in _DATATYPES or bool(_ENUM_TYPE_RE.match(value))
 
 
+def _looks_like_data_row(row: list[str], width: int) -> bool:
+    """True if a table's first row is a record rather than column titles:
+    a datatype in column 2 of a field table, or an enum value in column 1
+    of a two-column table."""
+    if width >= 3 and _is_datatype(row[1]):
+        return True
+    return width == 2 and bool(_ENUM_VALUE_RE.match(row[0]))
+
+
 def fix_reference_tables(text: str) -> tuple[str, int, list[str]]:
     """Normalise API reference tables and report what still looks wrong.
 
     Applies only to tables that look like a field reference — a ``Datatype``
     header in column 2, or (headerless) a column 2 made mostly of known
-    datatypes — plus headerless two-column enum tables:
+    datatypes — plus headerless two-column enum tables. Every valid table,
+    reference or not, also gets two layout fixes for Word tables:
 
-    * a blank header row gets ``Field | Datatype | [Size |] Comment`` or
+    * trailing all-empty rows are dropped;
+    * a blank header row followed by a row of column titles (Word tables
+      without a header-row flag) takes that row as its header.
+
+    For reference tables:
+
+    * a blank header row that is still blank gets ``Field | Datatype | [Size |] Comment`` or
       ``Value | Comment``;
     * datatypes in lowercase get their canonical casing (``string`` ->
       ``String``);
@@ -1473,18 +1552,31 @@ def fix_reference_tables(text: str) -> tuple[str, int, list[str]]:
             continue
 
         new_header = list(header)
-        col2 = [r[1] for r in rows if width > 1 and r[1]]
+        body = [list(r) for r in rows]
+        # Word tables end with an empty row more often than not; as Markdown
+        # it is a blank row of pipes that carries nothing.
+        while body and not any(body[-1]):
+            body.pop()
+        # A Word table whose first row is not flagged as a header row comes
+        # out with a blank header and the real header as its first data row
+        # (``|  |  |`` / ``| Value | Comment |``). Promote that row — unless
+        # it reads as data, in which case the blank header is named below.
+        if not any(header) and body and any(body[0]) and not _looks_like_data_row(
+            body[0], width
+        ):
+            new_header, body = body[0], body[1:]
+        col2 = [r[1] for r in body if width > 1 and r[1]]
         typed = bool(col2) and sum(_is_datatype(v) for v in col2) / len(col2) >= 0.5
-        if not any(header):
+        if not any(new_header):
             if typed and width == 4:
                 new_header = ["Field", "Datatype", "Size", "Comment"]
             elif typed and width == 3:
                 new_header = ["Field", "Datatype", "Comment"]
-            elif width == 2 and all(_ENUM_VALUE_RE.match(r[0]) for r in rows if r[0]):
+            elif width == 2 and all(_ENUM_VALUE_RE.match(r[0]) for r in body if r[0]):
                 new_header = ["Value", "Comment"]
-        is_reference = width >= 3 and new_header[1] == "Datatype"
+        is_reference = width >= 3 and new_header[1].lower() == "datatype"
 
-        new_rows = [list(r) for r in rows]
+        new_rows = body
         if is_reference:
             sized = width == 4 and new_header[2] == "Size"
             for k, r in enumerate(new_rows):
@@ -1512,6 +1604,8 @@ def fix_reference_tables(text: str) -> tuple[str, int, list[str]]:
 #   0. FORMFEED first so page-break junk never corrupts a heading match.
 #   1. MD010 next so subsequent regexes see only spaces.
 #   2. Per-line cleanups (MD009/MD018/MD026/MD034/MD029) before block layout.
+#      BOLDHEAD unwraps all-bold headings just before MD026, so punctuation
+#      that sat inside the asterisks (``## **Note:**``) is trimmed too.
 #      Bullet-glyph normalization (BULLET) and continuation-rejoin (REJOIN)
 #      run here too, so PDF ``●`` items become real ``-`` list items and any
 #      hard-wrapped item text is folded back before MD032 spaces the list.
@@ -1528,6 +1622,7 @@ _FIX_PIPELINE: tuple[tuple[str, "callable[[str], tuple[str, int]]"], ...] = (  #
     ("MD025", fix_md025_with_frontmatter),
     ("MD009", fix_trailing_whitespace),
     ("MD018", fix_missing_hash_space),
+    ("BOLDHEAD", fix_bold_headings),
     ("MD026", fix_heading_trailing_punctuation),
     ("MD034", fix_bare_urls),
     ("BULLET", fix_unicode_bullets),

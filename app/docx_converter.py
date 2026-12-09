@@ -36,6 +36,7 @@ import re
 import unicodedata
 import zipfile
 from collections import Counter
+from pathlib import Path
 from typing import Any, BinaryIO
 
 from markitdown.converters import DocxConverter, HtmlConverter
@@ -78,6 +79,25 @@ def uses_title_style(file_stream: BinaryIO) -> bool:
         return False
     finally:
         file_stream.seek(position)
+
+_PAGES_RE = re.compile(r"<Pages>\s*(\d+)\s*</Pages>")
+
+
+def docx_page_count(path: str | Path) -> int | None:
+    """The page count Word saved in ``docProps/app.xml``, or None.
+
+    Word updates it on every save; other producers (Google Docs, LibreOffice
+    in some modes, generators) may omit it or leave 0, which also gives None.
+    """
+    try:
+        with zipfile.ZipFile(path) as archive:
+            props = archive.read("docProps/app.xml").decode("utf-8", "replace")
+    except (KeyError, zipfile.BadZipFile, OSError):
+        return None
+    match = _PAGES_RE.search(props)
+    pages = int(match.group(1)) if match else 0
+    return pages or None
+
 
 _INLINE_TAG = r"</?(?:em|strong)\b"
 

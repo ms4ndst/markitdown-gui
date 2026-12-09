@@ -78,3 +78,68 @@ def test_header_footer_strip_keeps_repeated_table_rows():
     )
     out, removed = strip_headers_footers(md)
     assert removed == 0 and out.count(row) == 4
+
+
+# --- Word tables without a header-row flag ---------------------------------
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def test_title_row_promoted_to_blank_header():
+    md = _table(
+        "|  |  |",
+        "| --- | --- |",
+        "| Type | Comment |",
+        "| Articles | Notifications on change |",
+        "|  |  |",
+    )
+    out, changes, _ = fix_reference_tables(md)
+    lines = out.splitlines()
+    assert changes == 1
+    assert _cells(lines[0]) == ["Type", "Comment"]
+    assert _cells(lines[2]) == ["Articles", "Notifications on change"]
+    assert len(lines) == 3  # trailing empty row dropped
+
+
+def test_reference_title_row_kept_once_with_inputfield():
+    md = _table(
+        "|  |  |  |  |",
+        "| --- | --- | --- | --- |",
+        "| Inputfield | Datatype | Size | Comment |",
+        "| accountnumber | String | 6 | Account number |",
+        "|  |  |  |  |",
+    )
+    out, _, _ = fix_reference_tables(md)
+    lines = out.splitlines()
+    assert _cells(lines[0]) == ["Inputfield", "Datatype", "Size", "Comment"]
+    assert [_cells(l)[0] for l in lines[2:]] == ["accountnumber"]
+
+
+def test_data_first_row_not_promoted():
+    md = _table("|  |  |", "| --- | --- |", "| 0 | Off |", "| 1 | On |")
+    out, _, _ = fix_reference_tables(md)
+    assert _cells(out.splitlines()[0]) == ["Value", "Comment"]
+    assert _cells(out.splitlines()[2]) == ["0", "Off"]
+
+
+def test_inner_empty_rows_kept():
+    md = _table(
+        "| Field | Datatype | Comment |",
+        "|---|---|---|",
+        "| data: |  |  |",
+        "| id | String | Id |",
+        "|  |  |  |",
+        "| page | Int | Page |",
+        "|  |  |  |",
+    )
+    out, _, _ = fix_reference_tables(md)
+    rows = [_cells(l)[0] for l in out.splitlines()[2:]]
+    assert rows == ["data:", "id", "", "page"]
+
+
+def test_header_footer_strip_respects_min_repeats():
+    md = "\n\n".join(["Parameters:", "x"] * 3)
+    assert strip_headers_footers(md, min_repeats=100) == (md, 0)
+    assert strip_headers_footers(md)[1] == 3

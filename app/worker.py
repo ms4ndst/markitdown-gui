@@ -532,12 +532,31 @@ class ConversionWorker(QObject):
                 # (common in DOCX exported from PDF) repeats identically
                 # just like PDF page furniture, so the same frequency-based
                 # pass catches it.
-                if (
-                    self._strip_pdf_headers_footers
-                    and item.source.suffix.lower() in (".pdf", ".docx")
-                ):
+                #
+                # For DOCX the bar is the page count Word recorded: a banner
+                # typed onto every page repeats about once per page, while
+                # body text that recurs a few times (``Parameters:``, the
+                # same method description under several endpoints) must
+                # stay. Without a page count the pass is skipped for DOCX.
+                hf_min_repeats: int | None = None
+                if self._strip_pdf_headers_footers:
+                    suffix = item.source.suffix.lower()
+                    if suffix == ".pdf":
+                        hf_min_repeats = 3
+                    elif suffix == ".docx":
+                        from .docx_converter import docx_page_count
+
+                        pages = docx_page_count(item.source)
+                        if pages is None:
+                            self.log.emit(
+                                "  -> header/footer strip skipped: the DOCX "
+                                "has no page count to compare repeats with"
+                            )
+                        else:
+                            hf_min_repeats = max(3, pages // 2)
+                if hf_min_repeats is not None:
                     text_content, removed_hf = strip_headers_footers(
-                        text_content
+                        text_content, min_repeats=hf_min_repeats
                     )
                     if removed_hf:
                         self.log.emit(
